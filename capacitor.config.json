@@ -1,0 +1,10 @@
+{
+  "appId": "com.lifedesk.app",
+  "appName": "LifeDesk",
+  "webDir": "dist",
+  "backgroundColor": "#f7f7f2",
+  "plugins": {
+    "SystemBars": { "style": "LIGHT" },
+    "LocalNotifications": { "smallIcon": "ic_stat_lifedesk" }
+  }
+}
