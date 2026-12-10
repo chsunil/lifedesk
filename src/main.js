@@ -6,10 +6,10 @@ import './style.css'
 import { defineCustomElements } from '@ionic/core/loader'
 import { addIcons } from 'ionicons'
 import {
-  addOutline, albumsOutline, arrowBackOutline, arrowForwardOutline, attachOutline,
+  addOutline, albumsOutline, arrowBackOutline, attachOutline,
   calendarOutline, carSportOutline, checkmarkOutline, chevronBackOutline, chevronForwardOutline,
   closeOutline, documentTextOutline, ellipsisHorizontal, gridOutline, homeOutline, notificationsOutline,
-  ribbonOutline, searchOutline, settingsOutline, shieldCheckmarkOutline, trendingUpOutline,
+  ribbonOutline, searchOutline, settingsOutline, shieldCheckmarkOutline, trendingUpOutline, walletOutline,
 } from 'ionicons/icons'
 import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
@@ -17,14 +17,17 @@ import { FileViewer } from '@capacitor/file-viewer'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { Share } from '@capacitor/share'
-import { categories, views, dateKey, shiftDay, daysUntil, nextDue, upcoming, totals } from './model.js'
+import { categories, views, dateKey, shiftDay, daysUntil, nextDue, upcoming, totals, validDate } from './model.js'
+import { duplicateSms, normalizeSms, parseDebitSms } from './sms.js'
+import { emptyBudget, parseBudgetBackup } from './budget.js'
+import { budgetController } from './budget-controller.js'
 import { load, save } from './store.js'
 
 addIcons({
-  addOutline, albumsOutline, arrowBackOutline, arrowForwardOutline, attachOutline,
+  addOutline, albumsOutline, arrowBackOutline, attachOutline,
   calendarOutline, carSportOutline, checkmarkOutline, chevronBackOutline, chevronForwardOutline,
   closeOutline, documentTextOutline, ellipsisHorizontal, gridOutline, homeOutline, notificationsOutline,
-  ribbonOutline, searchOutline, settingsOutline, shieldCheckmarkOutline, trendingUpOutline,
+  ribbonOutline, searchOutline, settingsOutline, shieldCheckmarkOutline, trendingUpOutline, walletOutline,
 })
 defineCustomElements(window)
 
@@ -48,6 +51,8 @@ let month = selected.slice(0, 7)
 let agenda = false
 let overdueOnly = false
 let year = new Date().getFullYear()
+let insightsCurrency = ''
+let smsFingerprint = ''
 let working = false
 let modalReturn
 
@@ -74,7 +79,7 @@ function toast(message) {
   status.classList.add('visible')
   toastTimer = setTimeout(() => status.classList.remove('visible'), 4800)
 }
-const money = cents => new Intl.NumberFormat(undefined, { style: 'currency', currency: state.currency, maximumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100)
+const money = (cents, currency = state.currency) => new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100)
 const button = (action, label, glyph, id = '') => `<button type="button" class="icon-button" data-action="${action}" data-id="${id}" aria-label="${label}" title="${label}">${icon(glyph)}</button>`
 const primary = (action, label, id = '', glyph = '') => `<button type="button" class="primary" data-action="${action}" data-id="${id}">${glyph ? icon(glyph) : ''}${label}</button>`
 const empty = (glyph, title, copy, action = '') => `<div class="empty">${icon(glyph)}<strong>${title}</strong><p>${copy}</p>${action}</div>`
@@ -170,23 +175,28 @@ function calendar() {
       ${late.length ? section(`Overdue (${late.length})`) + rows(late) : ''}`}`
 }
 function insights() {
-  const { monthly, byCategory, total } = totals(state.records, year)
+  const options = [...new Set([state.currency, ...state.records.flatMap(record =>
+    (record.payments ?? []).map(payment => payment.currency).filter(Boolean))])]
+  const currency = options.includes(insightsCurrency) ? insightsCurrency : state.currency
+  const formatMoney = cents => money(cents, currency)
+  const { monthly, byCategory, total, count } = totals(state.records, year, currency, state.currency)
   const biggest = Math.max(...monthly, 1)
   const active = monthly.filter(Boolean).length
-  const count = state.records.flatMap(item => item.payments ?? []).filter(payment => payment.date.startsWith(year + '-')).length
   const monthNames = Array.from({ length: 12 }, (_, i) => format(new Date(2024, i, 1), { month: 'short' }))
   return `${heading('Insights', 'See where your money goes.')}
-    <div class="year-control">${button('previous-year', 'Previous year', 'chevron-back-outline')}<strong>${year}</strong>${button('next-year', 'Next year', 'chevron-forward-outline')}</div>
-    <div class="spend"><p>Recorded spending</p><strong>${money(total)}</strong><small>${count} ${count === 1 ? 'expense' : 'expenses'} in ${year}</small></div>
-    ${total ? `<section class="chart-card"><h2>Monthly spending</h2><p>${money(Math.round(total / active))} average per month with expenses</p>
-      <div class="bars">${monthly.map((amount, i) => `<button data-action="bar" data-id="${i}" aria-label="${monthNames[i]}: ${money(amount)}"><span><i style="height:${100 * amount / biggest}%"></i></span><small>${monthNames[i]}</small></button>`).join('')}</div></section>
-      <section class="chart-card"><h2>Spending by category</h2>${Object.entries(byCategory).filter(([, value]) => value).sort((a, b) => b[1] - a[1]).map(([key, value]) => `<div class="breakdown">${badge(key)}<span>${categories[key].name}</span><strong>${money(value)}</strong></div>`).join('')}</section>`
+    <div class="insights-controls">${primary('sms-import', 'Import bank SMS', '', 'add-outline')}
+    <div class="year-control">${button('previous-year', 'Previous year', 'chevron-back-outline')}<strong>${year}</strong>${button('next-year', 'Next year', 'chevron-forward-outline')}</div></div>
+    ${options.length > 1 ? `<label class="insights-currency">Spending currency <select id="insights-currency">${options.map(code => `<option ${code === currency ? 'selected' : ''}>${code}</option>`).join('')}</select></label>` : ''}
+    <div class="spend"><p>Recorded spending</p><strong>${formatMoney(total)}</strong><small>${count} ${count === 1 ? 'expense' : 'expenses'} in ${year}</small></div>
+    ${total ? `<section class="chart-card"><h2>Monthly spending</h2><p>${formatMoney(Math.round(total / active))} average per month with expenses</p>
+      <div class="bars">${monthly.map((amount, i) => `<button data-action="bar" data-id="${i}" aria-label="${monthNames[i]}: ${formatMoney(amount)}"><span><i style="height:${100 * amount / biggest}%"></i></span><small>${monthNames[i]}</small></button>`).join('')}</div></section>
+      <section class="chart-card"><h2>Spending by category</h2>${Object.entries(byCategory).filter(([, value]) => value).sort((a, b) => b[1] - a[1]).map(([key, value]) => `<div class="breakdown">${badge(key)}<span>${categories[key].name}</span><strong>${formatMoney(value)}</strong></div>`).join('')}</section>`
       : empty('trending-up-outline', 'Start with one expense', 'Open any record and log a payment to see it here.', textButton('nav', 'Open Library', 'library'))}`
 }
 
 function render(reset = false) {
   document.querySelector('#top').innerHTML = `<button class="wordmark" data-action="nav" data-id="home" aria-label="LifeDesk home"><span>${icon('albums-outline')}</span>LifeDesk</button>${button('settings', 'Settings', 'settings-outline')}`
-  screen.innerHTML = ({ home, library, calendar, insights })[view]()
+  screen.innerHTML = ({ home, library, calendar, insights, budget: budget.screen })[view]()
   navigation.innerHTML = Object.entries(views).map(([key, [label, glyph]]) => `<button data-action="nav" data-id="${key}" ${view === key ? 'aria-current="page"' : ''}><span>${icon(glyph)}</span>${label}</button>`).join('')
   if (reset) document.querySelector('#scroll').scrollToTop?.()
 }
@@ -228,7 +238,7 @@ function detail(record) {
       .filter(([, value]) => value).map(([key, value]) => `<div><dt>${key}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>
     ${record.attachment ? `<button class="attachment" data-action="attachment" data-id="${record.id}">${icon('attach-outline')}<span>${escape(record.attachment.name)}</span>${icon('chevron-forward-outline')}</button>` : ''}
     ${section('Expenses', textButton('expense', 'Log expense', record.id))}
-    ${record.payments?.length ? `<div class="payments">${[...record.payments].sort((a, b) => b.date.localeCompare(a.date)).map(payment => `<div><span><strong>${escape(payment.note || 'Expense')}</strong><small>${pretty(payment.date)}</small></span><b>${money(payment.cents)}</b>${button('remove-expense', 'Delete expense', 'close-outline', record.id + ':' + payment.id)}</div>`).join('')}</div>` : '<p class="form-note">No expenses recorded yet.</p>'}
+    ${record.payments?.length ? `<div class="payments">${[...record.payments].sort((a, b) => b.date.localeCompare(a.date)).map(payment => `<div><span><strong>${escape(payment.note || 'Expense')}</strong><small>${pretty(payment.date)}</small></span><b>${money(payment.cents, payment.currency)}</b>${button('remove-expense', 'Delete expense', 'close-outline', record.id + ':' + payment.id)}</div>`).join('')}</div>` : '<p class="form-note">No expenses recorded yet.</p>'}
     <div class="sheet-actions">
     ${record.due && !record.archived ? primary('complete', record.completed ? 'Reopen' : record.repeat === 'none' ? 'Mark complete' : 'Complete & advance', record.id) : ''}
     ${primary('edit', 'Edit record', record.id)}
@@ -238,7 +248,7 @@ function detail(record) {
 function settings() {
   modal('Settings', `<div class="settings">
     <label>Display currency<select id="currency">${currencies.map(code => `<option ${code === state.currency ? 'selected' : ''}>${code}</option>`).join('')}</select></label>
-    <small class="form-note">Changing currency changes the display label for all expenses.</small>
+    <small class="form-note">This sets the currency for manual expenses. Bank SMS imports keep their original currency.</small>
     <label class="filter"><input id="reminders" type="checkbox" ${state.reminders ? 'checked' : ''} ${native ? '' : 'disabled'}> Android reminders</label>
     <small class="form-note">${native ? 'Receive a reminder on the due date, around 9 AM.' : 'Reminders are available in the Android app.'}</small>
     <div class="settings-block"><h3>Device storage</h3><p>LifeDesk keeps records and attachments on this device. Export a backup before uninstalling or switching devices. Backups contain your records and attachments in readable form.</p>
@@ -260,12 +270,14 @@ async function reminders() {
   if (upcomingAlerts.length) await LocalNotifications.schedule({ notifications: upcomingAlerts })
 }
 
-async function commit(next, after = () => dialog.close()) {
+async function commit(next, after = () => dialog.close(), syncReminders = true) {
   await save(next)
   state = next
   after()
   render()
-  try { await reminders() } catch { toast('Saved. Android reminders could not be updated.') }
+  if (syncReminders) {
+    try { await reminders() } catch { toast('Saved. Android reminders could not be updated.') }
+  }
 }
 const update = (item, after = () => detail(item)) => commit({ ...state, records: state.records.map(record => record.id === item.id ? item : record) }, after)
 const remove = id => commit({ ...state, records: state.records.filter(item => item.id !== id) })
@@ -311,18 +323,16 @@ async function exportBackup() {
     if (attachment) item.attachment = { name: attachment.name, data: await base64(attachment.blob) }
     records.push(item)
   }
-  const backup = new Blob([JSON.stringify({ version: 1, currency: state.currency, records })], { type: 'application/json' })
+  const backup = new Blob([JSON.stringify({ version: 2, currency: state.currency, records, budget: state.budget ?? emptyBudget() })], { type: 'application/json' })
   if (backup.size > maxBackup) throw new Error('This library is too large for a single backup (100 MB maximum).')
   await shareFile(backup, 'LifeDesk-backup-' + today() + '.json')
 }
 
-const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-  value >= '1900-01-01' && value <= '9998-12-31' && !Number.isNaN(+localDate(value)) && dateKey(localDate(value)) === value
 const validId = value => typeof value === 'string' && /^[\da-f-]{36}$/i.test(value)
 const shortText = (value, length) => typeof value === 'string' && value.length <= length
 function parseBackup(data) {
   const check = condition => { if (!condition) throw new Error('This file is not a valid LifeDesk backup.') }
-  check(data?.version === 1 && currencies.includes(data.currency) && Array.isArray(data.records))
+  check([1, 2].includes(data?.version) && currencies.includes(data.currency) && Array.isArray(data.records))
   const seen = new Set()
   const records = data.records.map(item => {
     check(item && validId(item.id) && !seen.has(item.id) && Object.hasOwn(categories, item.category))
@@ -336,7 +346,11 @@ function parseBackup(data) {
       check(payment && validId(payment.id) && !paymentIds.has(payment.id) && validDate(payment.date) &&
         Number.isInteger(payment.cents) && payment.cents > 0 && payment.cents <= 999999999 && shortText(payment.note, 100))
       paymentIds.add(payment.id)
-      return { id: payment.id, date: payment.date, cents: payment.cents, note: payment.note }
+      const { currency, smsFingerprint } = payment
+      check(currency === undefined || currencies.includes(currency))
+      check(smsFingerprint === undefined || (currency === 'INR' && typeof smsFingerprint === 'string' && /^[a-f0-9]{64}$/.test(smsFingerprint)))
+      return { id: payment.id, date: payment.date, cents: payment.cents, note: payment.note,
+        ...(currency && { currency }), ...(smsFingerprint && { smsFingerprint }) }
     })
     const result = { id, category, title, context, reference, notes, due, repeat, anchor, completed, archived, payments: safePayments, demo: demo === true }
     if (item.attachment) {
@@ -349,7 +363,7 @@ function parseBackup(data) {
     }
     return result
   })
-  return { records, currency: data.currency }
+  return { records, currency: data.currency, budget: data.version === 2 ? parseBudgetBackup(data.budget) : emptyBudget() }
 }
 function samples() {
   return [
@@ -374,6 +388,30 @@ function expense(record) {
     <label>Description<input name="note" maxlength="100" placeholder="Optional"></label>
     <button type="submit" class="primary full">Save expense</button></form>`)
 }
+function smsImport() {
+  smsFingerprint = ''
+  if (!state.records.some(record => !record.archived && !record.demo)) {
+    modal('Import bank SMS', '<p>Add a record in Library first so the imported expense has a place to go.</p>' +
+      '<div class="sheet-actions">' + primary('sms-library', 'Open Library') + '</div>')
+    return
+  }
+  modal('Import bank SMS', `<form id="sms-form">
+    <p class="form-note">Paste one INR debit alert from your messaging app. LifeDesk processes it on this device.</p>
+    <label>Bank SMS<textarea name="sms" maxlength="2000" rows="5" required placeholder="Paste your bank alert"></textarea></label>
+    <button type="submit" class="primary full">Review expense</button></form>`)
+}
+function reviewSms(payment) {
+  const records = state.records.filter(record => !record.archived && !record.demo)
+  modal('Review imported expense', `<form id="sms-expense-form">
+    <label>Amount (INR)<input type="number" name="amount" required step="0.01" min="0.01" max="9999999.99" inputmode="decimal" value="${(payment.cents / 100).toFixed(2)}"></label>
+    <label>Paid on<input type="date" name="date" min="1900-01-01" max="${today()}" required value="${payment.date <= today() ? payment.date : ''}"></label>
+    <label>Merchant or description<input name="note" maxlength="100" value="${escape(payment.note)}"></label>
+    <label>Link to record<select name="record" required><option value="">Choose a record</option>
+      ${records.map(record => `<option value="${record.id}">${escape(record.title)} · ${categories[record.category].name}</option>`).join('')}</select></label>
+    <p class="form-note">Check the amount and payment date before saving.</p>
+    <div id="duplicate-sms"></div>
+    <button type="submit" class="primary full">Save imported expense</button></form>`)
+}
 function confirm(title, message, callback) {
   modal(title, `<p>${escape(message)}</p><div class="sheet-actions">${primary('close', 'Cancel')}<button class="danger" id="confirm">Confirm</button></div>`)
   dialog.querySelector('#confirm').onclick = () => run(callback)
@@ -394,6 +432,7 @@ function navigate(target) {
   title.tabIndex = -1
   title.focus({ preventScroll: true })
 }
+const budget = budgetController({ getState: () => state, commit, modal, dialog, primary, heading, escape, money, toast, today, render })
 function changeMonth(amount) {
   const first = localDate(month + '-01')
   first.setMonth(first.getMonth() + amount)
@@ -405,8 +444,14 @@ app.addEventListener('click', event => {
   const target = event.target.closest('[data-action]')
   if (!target || !state || working) return
   const { action, id } = target.dataset
+  if (action.startsWith('budget-')) {
+    run(() => budget.action(action, id))
+    return
+  }
   const record = state.records.find(item => item.id === id)
   switch (action) {
+    case 'sms-import': smsImport(); break
+    case 'sms-library': dialog.close(); navigate('library'); break
     case 'nav': navigate(id); break
     case 'category': category = id || ''; query = ''; render(true); break
     case 'add': edit(null, id); break
@@ -449,6 +494,12 @@ app.addEventListener('input', event => {
 })
 app.addEventListener('change', event => {
   const element = event.target
+  budget.change(element)
+  if (element.id === 'insights-currency') {
+    insightsCurrency = element.value
+    render()
+    document.querySelector('#insights-currency')?.focus()
+  }
   if (element.id === 'archived') { showArchived = element.checked; render(); document.querySelector('#archived').focus() }
   if (element.id === 'overdue') { overdueOnly = element.checked; render(); document.querySelector('#overdue').focus() }
   if (element.id === 'record-category') {
@@ -475,19 +526,54 @@ app.addEventListener('change', event => {
     let data
     try { data = JSON.parse(await file.text()) } catch { throw new Error('This file is not a valid LifeDesk backup.') }
     const restored = parseBackup(data)
-    confirm('Restore backup?', `Replace all current records with ${restored.records.length} records from this backup?`, () => commit({ ...state, ...restored }))
+    confirm('Restore backup?', `Replace this device’s Library and Budget with the backup? It contains ${restored.records.length} records and ${restored.budget.transactions.length} standalone transactions.`, () => commit({ ...state, ...restored }))
   })
 })
 app.addEventListener('submit', event => {
   event.preventDefault()
   const form = event.target
   const data = new FormData(form)
+  if (form.id.startsWith('budget-')) {
+    run(() => budget.submit(form.id, data, form.dataset.id))
+    return
+  }
   const record = state.records.find(item => item.id === form.dataset.id)
   run(async () => {
-    if (form.id === 'expense-form') {
+    if (form.id === 'sms-form') {
+      const text = data.get('sms')
+      const parsed = parseDebitSms(text)
+      if (!parsed) throw new Error('No supported INR debit found. Paste one completed debit alert, or log the expense manually.')
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalizeSms(text)))
+      smsFingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      if (duplicateSms(state.records, { smsFingerprint }, state.currency) === 'exact') throw new Error('This SMS has already been imported.')
+      reviewSms(parsed)
+      return
+    }
+    if (form.id === 'expense-form' || form.id === 'sms-expense-form') {
       const payment = { id: crypto.randomUUID(), cents: Math.round(Number(data.get('amount')) * 100), date: data.get('date'), note: data.get('note').trim() }
-      if (!validDate(payment.date) || !Number.isInteger(payment.cents) || payment.cents < 1 || payment.cents > 999999999) throw new Error('Enter a valid amount and payment date.')
-      await update({ ...record, payments: [...record.payments, payment] })
+      if (!validDate(payment.date) || payment.date > today() || !Number.isInteger(payment.cents) || payment.cents < 1 || payment.cents > 999999999) throw new Error('Enter a valid amount and payment date.')
+      if (form.id === 'expense-form') {
+        await update({ ...record, payments: [...record.payments, payment] })
+        return
+      }
+      const owner = state.records.find(item => item.id === data.get('record') && !item.archived && !item.demo)
+      if (!owner || !smsFingerprint) throw new Error('Choose an active record to save this expense.')
+      Object.assign(payment, { currency: 'INR', smsFingerprint })
+      const duplicate = duplicateSms(state.records, payment, state.currency)
+      if (duplicate === 'exact') throw new Error('This SMS has already been imported.')
+      if (duplicate === 'likely' && data.get('allowDuplicate') !== payment.date + ':' + payment.cents) {
+        const warning = form.querySelector('#duplicate-sms')
+        warning.innerHTML = `<label class="filter"><input type="checkbox" name="allowDuplicate" value="${payment.date}:${payment.cents}"> An INR expense has this amount and date. Save as a separate expense.</label>`
+        warning.querySelector('input').focus()
+        return
+      }
+      await update({ ...owner, payments: [...owner.payments, payment] }, () => {
+        insightsCurrency = 'INR'
+        year = Number(payment.date.slice(0, 4))
+        smsFingerprint = ''
+        dialog.close()
+        toast('Imported expense saved.')
+      })
       return
     }
     const title = data.get('title').trim()

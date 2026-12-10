@@ -6,10 +6,21 @@ export const categories = {
   household: { name: 'Household', singular: 'Household task', description: 'Chores, services & bills', icon: 'home-outline', date: 'Due date' },
 }
 
-export const views = { home: ['Home', 'grid-outline'], library: ['Library', 'albums-outline'], calendar: ['Calendar', 'calendar-outline'], insights: ['Insights', 'trending-up-outline'] }
+export const views = {
+  home: ['Home', 'grid-outline'],
+  library: ['Library', 'albums-outline'],
+  calendar: ['Calendar', 'calendar-outline'],
+  budget: ['Budget', 'wallet-outline'],
+  insights: ['Insights', 'trending-up-outline'],
+}
 
 export function dateKey(date = new Date()) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part, i) => String(part).padStart(i ? 2 : 4, '0')).join('-')
+}
+
+export function validDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    value >= '1900-01-01' && value <= '9998-12-31' && dateKey(new Date(value + 'T12:00:00')) === value
 }
 
 export function shiftDay(key, days) {
@@ -40,15 +51,18 @@ export function upcoming(records) {
     .sort((a, b) => a.due.localeCompare(b.due) || a.title.localeCompare(b.title))
 }
 
-export function totals(records, year) {
+export function totals(records, year, currency, defaultCurrency) {
   const monthly = Array(12).fill(0)
   const byCategory = Object.fromEntries(Object.keys(categories).map(key => [key, 0]))
+  let count = 0
   for (const record of records) {
     for (const payment of record.payments ?? []) {
       if (!payment.date.startsWith(year + '-')) continue
+      if (currency && (payment.currency ?? defaultCurrency) !== currency) continue
+      count++
       monthly[Number(payment.date.slice(5, 7)) - 1] += payment.cents
       byCategory[record.category] += payment.cents
     }
   }
-  return { monthly, byCategory, total: monthly.reduce((sum, amount) => sum + amount, 0) }
+  return { monthly, byCategory, count, total: monthly.reduce((sum, amount) => sum + amount, 0) }
 }

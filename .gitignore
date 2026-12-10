@@ -4,3 +4,10 @@ dist/
 *.log
 *.jks
 *.keystore
+
+# Private local migration inputs
+/docs/*-export.json
+/docs/Expenses.xlsx
+/docs/environment*.ts
+/docs/google-services.json
+/android/app/google-services.json
